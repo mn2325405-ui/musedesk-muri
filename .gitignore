@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-electron/
+release/
+build/release-notes.md
+.npmrc
+*.log
+.DS_Store
+Thumbs.db
+# Ícones PNG são gerados por scripts/generate-icon.mjs no build;
+# o repositório guarda só o script e o SVG.
+assets/icon.png
+assets/tray-icon.png
