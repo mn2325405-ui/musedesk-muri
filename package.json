@@ -44,7 +44,8 @@
       {
         "provider": "github",
         "owner": "mn2325405-ui",
-        "repo": "musedesk-muri"
+        "repo": "musedesk-muri",
+        "releaseType": "release"
       }
     ],
     "directories": {
