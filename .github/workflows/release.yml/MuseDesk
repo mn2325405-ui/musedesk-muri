@@ -1,0 +1,110 @@
+name: Publicar MuseDesk da MURIEL
+
+# Publicação da versão da MURIEL: push na main (ou disparo manual) compila
+# o instalador Windows e publica a release v<versão do package.json> neste
+# repositório, de onde o app instalado se auto-atualiza (electron-updater).
+# Se a release da versão atual já existir, não republica nem falha.
+# Quem sobe código aqui é o Muhzinho, depois de revisar a versão nova do
+# autor e preservar as melhorias dela — nunca o código do autor direto.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar-release
+  cancel-in-progress: false
+
+jobs:
+  publicar-windows:
+    name: Compilar e publicar instalador Windows
+    runs-on: windows-latest
+
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Preparar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Ler a versão do package.json
+        id: versao
+        shell: pwsh
+        run: |
+          $versao = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "versao=$versao" >> $env:GITHUB_OUTPUT
+          Write-Host "Versão atual: $versao"
+
+      - name: Verificar se a release já existe
+        id: release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "v${{ steps.versao.outputs.versao }}" --repo "${{ github.repository }}" > $null 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            "existe=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Release v${{ steps.versao.outputs.versao }} já existe — nada a publicar."
+          } else {
+            "existe=false" >> $env:GITHUB_OUTPUT
+            Write-Host "Release v${{ steps.versao.outputs.versao }} ainda não existe — vai publicar."
+          }
+          exit 0
+
+      - name: Instalar dependências
+        if: steps.release.outputs.existe == 'false'
+        run: npm install
+
+      - name: Gerar ícones (PNG a partir do script, sem binário no repo)
+        if: steps.release.outputs.existe == 'false'
+        run: node scripts/generate-icon.mjs
+
+      - name: Conferir tipos
+        if: steps.release.outputs.existe == 'false'
+        run: npm run typecheck
+
+      - name: Compilar o app
+        if: steps.release.outputs.existe == 'false'
+        run: npm run build
+
+      - name: Preparar notas da release (seção do CHANGELOG)
+        if: steps.release.outputs.existe == 'false'
+        shell: pwsh
+        run: |
+          $tag = "v${{ steps.versao.outputs.versao }}"
+          $notas = "MuseDesk da MURIEL $tag"
+          if (Test-Path "CHANGELOG.md") {
+            $raw = Get-Content "CHANGELOG.md" -Raw -Encoding UTF8
+            $esc = [regex]::Escape($tag)
+            $m = [regex]::Match($raw, "(?ms)^##\s+$esc\s*\r?\n(.*?)(?=^##\s+|\z)")
+            if ($m.Success -and $m.Groups[1].Value.Trim()) {
+              $notas = $m.Groups[1].Value.Trim()
+            }
+          }
+          New-Item -ItemType Directory -Force -Path "build" | Out-Null
+          Set-Content -Path "build/release-notes.md" -Value $notas -Encoding UTF8
+          Write-Host "Notas da release prontas."
+
+      - name: Gerar instalador e publicar a release
+        if: steps.release.outputs.existe == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win nsis --publish always
+
+      - name: Resumo
+        shell: pwsh
+        run: |
+          if ("${{ steps.release.outputs.existe }}" -eq "true") {
+            Write-Host "Nada publicado: a release v${{ steps.versao.outputs.versao }} já existia."
+          } else {
+            Write-Host "Release v${{ steps.versao.outputs.versao }} publicada com instalador, latest.yml e blockmap."
+            Get-ChildItem release | Select-Object Name, Length
+          }
