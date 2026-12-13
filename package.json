@@ -1,6 +1,6 @@
 {
   "name": "musedesk-muriel",
-  "version": "1.6.0",
+  "version": "1.6.6",
   "description": "MuseDesk da MURIEL — gerenciador desktop de várias contas do Muse AI (versão limpa e traduzida)",
   "main": "dist-electron/main.js",
   "author": "MURIEL",

@@ -2,10 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   Blocks,
+  BookUser,
   CalendarClock,
+  Camera,
   Columns2,
   ExternalLink,
   Lock,
+  MessageSquarePlus,
   Minimize2,
   MoonStar,
   Pin,
@@ -45,6 +48,7 @@ interface CommandPaletteProps {
   onToggleMiniMode: () => void;
   onOpenTasks: () => void;
   onOpenExtensions: () => void;
+  onOpenContextCards: () => void;
   onPopOutFocused: () => void;
   onLockApp: () => void;
   onHibernateInactive: () => void;
@@ -71,6 +75,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleMiniMode,
   onOpenTasks,
   onOpenExtensions,
+  onOpenContextCards,
   onPopOutFocused,
   onLockApp,
   onHibernateInactive,
@@ -154,6 +159,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: 'Abrir central de skills e MCP',
         icon: <Blocks className="w-3.5 h-3.5 text-[var(--wf-accent)]" />,
         run: onOpenExtensions,
+      },
+      {
+        id: 'action-context-cards',
+        label: 'Abrir cartões de contexto compartilhados',
+        icon: <BookUser className="w-3.5 h-3.5 text-[var(--wf-accent)]" />,
+        run: onOpenContextCards,
+      },
+      {
+        id: 'action-quick-ask',
+        label: 'Abrir a pergunta rápida global (Quick Ask)',
+        icon: <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--wf-accent)]" />,
+        run: () => void window.museDesk.openQuickAsk(),
+      },
+      {
+        id: 'action-snip',
+        label: 'Capturar região da tela pro Muse',
+        icon: <Camera className="w-3.5 h-3.5 text-[var(--wf-accent)]" />,
+        run: () => void window.museDesk.startRegionScreenshot(),
       },
       {
         id: 'action-top',
@@ -249,6 +272,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onToggleMiniMode,
     onOpenTasks,
     onOpenExtensions,
+    onOpenContextCards,
     onPopOutFocused,
     onLockApp,
     onHibernateInactive,

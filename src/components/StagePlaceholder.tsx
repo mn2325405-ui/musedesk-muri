@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { AlertCircle, MoonStar, Plus, RefreshCw } from 'lucide-react';
 import type { Account, AccountRuntimeState, SplitState } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
@@ -13,10 +13,10 @@ interface StagePlaceholderProps {
   stageRef: React.RefObject<HTMLDivElement | null>;
   onAddAccount: () => void;
   onRetry: (accountId: string) => void;
-  onUpdateSplitRatio: (ratio: number) => void;
+  onUpdateSplitRatio: (ratio: number, commit?: boolean) => void;
 }
 
-export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
+export const StagePlaceholder: React.FC<StagePlaceholderProps> = React.memo(({
   accounts,
   activeAccount,
   activeRuntime,
@@ -29,6 +29,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
   onUpdateSplitRatio,
 }) => {
   const draggingRef = useRef(false);
+  const [dragRatio, setDragRatio] = useState<number | null>(null);
 
   const handleDividerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -36,17 +37,32 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
     const stageEl = stageRef.current;
     if (!stageEl) return;
 
+    let rafId: number | null = null;
+    let latestRatio = dragRatio ?? split.ratio;
+
     const onMove = (moveEvt: PointerEvent) => {
       if (!draggingRef.current) return;
       const rect = stageEl.getBoundingClientRect();
       if (rect.width <= 0) return;
       const rawRatio = (moveEvt.clientX - rect.left) / rect.width;
-      const clamped = Math.min(0.75, Math.max(0.25, rawRatio));
-      onUpdateSplitRatio(clamped);
+      latestRatio = Math.min(0.75, Math.max(0.25, rawRatio));
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          setDragRatio(latestRatio);
+          onUpdateSplitRatio(latestRatio, false);
+        });
+      }
     };
 
     const onUp = () => {
       draggingRef.current = false;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      setDragRatio(null);
+      onUpdateSplitRatio(latestRatio, true);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -165,7 +181,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
         <div
           onPointerDown={handleDividerPointerDown}
           title="Arraste para ajustar a divisão"
-          style={{ left: `calc(${split.ratio * 100}% - 4px)` }}
+          style={{ left: `calc(${(dragRatio ?? split.ratio) * 100}% - 4px)` }}
           className="absolute top-0 bottom-0 w-2 cursor-col-resize flex items-center justify-center bg-[var(--wf-canvas)] hover:bg-[var(--wf-accent-soft)] transition-colors z-10"
         >
           <div className="w-[3px] h-9 rounded-full bg-[var(--wf-border-strong)]" />
@@ -173,4 +189,4 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
       )}
     </div>
   );
-};
+});

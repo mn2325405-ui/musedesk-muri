@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron';
+import { clipboard, type NativeImage, type WebContents } from 'electron';
 import type { ConversationMessage, HandoffContextResult } from '../src/types';
 
 function buildExtractLastReplyScript(maxLength: number): string {
@@ -881,6 +881,93 @@ export async function extractRecentConversation(
     .join('\n\n');
 
   return { messages: selected, formatted };
+}
+
+export async function pasteImageIntoComposer(
+  wc: WebContents,
+  image: NativeImage
+): Promise<boolean> {
+  if (wc.isDestroyed() || image.isEmpty()) return false;
+  try {
+    const focused = Boolean(await wc.executeJavaScript(FOCUS_COMPOSER_SCRIPT, true));
+    if (!focused || wc.isDestroyed()) return false;
+    clipboard.writeImage(image);
+    wc.focus();
+    wc.paste();
+    await new Promise((r) => setTimeout(r, 340));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function sendComposerSubmit(
+  wc: WebContents,
+  isVisible: boolean
+): Promise<boolean> {
+  if (wc.isDestroyed()) return false;
+  try {
+    const focused = Boolean(await wc.executeJavaScript(FOCUS_COMPOSER_SCRIPT, true));
+    if (!focused || wc.isDestroyed()) return false;
+    if (isVisible) {
+      wc.focus();
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+      wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+      await new Promise((r) => setTimeout(r, 180));
+    }
+    if (!wc.isDestroyed()) {
+      const clicked = await wc.executeJavaScript(
+        `(() => {
+          const isVisible = (el) => {
+            if (!el) return false;
+            const st = window.getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          const NON_SEND_RE = /语音|voice|mic|microphone|microfone|附加|attach|anexar|upload|上传|stop|停止|parar|pause|暂停|pausar/i;
+          const EXPLICIT_SEND_RE = /发送|send|submit|提交|enviar/i;
+          const exact = document.querySelector('textarea[aria-label="消息"], textarea[aria-label="Message"], textarea[aria-label="Mensagem"]');
+          const list = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], input[type="text"], input:not([type])'))
+            .filter((el) => isVisible(el) && el.getBoundingClientRect().top >= window.innerHeight * 0.45)
+            .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+          const composer = exact && isVisible(exact) ? exact : list[0];
+          if (!composer) return false;
+          let container = composer.parentElement;
+          let cr = composer.getBoundingClientRect();
+          for (let i = 0; i < 4 && container && container !== document.body; i++) {
+            const r = container.getBoundingClientRect();
+            if (r.width >= cr.width && r.top >= window.innerHeight * 0.45) {
+              cr = r;
+              if (container.querySelectorAll('button, [role="button"]').length > 0) break;
+            }
+            container = container.parentElement;
+          }
+          const scope = container || document.body;
+          const btns = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((btn) => {
+            if (!isVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+            const meta = [btn.getAttribute('aria-label') || '', btn.getAttribute('title') || '', btn.getAttribute('data-testid') || '', btn.innerText || ''].join(' ');
+            if (NON_SEND_RE.test(meta)) return false;
+            const br = btn.getBoundingClientRect();
+            return br.top >= cr.top - 24 && br.bottom <= cr.bottom + 24 && br.left >= cr.left + cr.width * 0.5;
+          });
+          if (btns.length === 0) return false;
+          const explicit = btns.filter((btn) => EXPLICIT_SEND_RE.test([btn.getAttribute('aria-label') || '', btn.getAttribute('title') || '', btn.getAttribute('data-testid') || '', btn.getAttribute('type') || ''].join(' ')));
+          const pool = explicit.length > 0 ? explicit : btns;
+          pool.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+          pool[0].click();
+          return true;
+        })()`,
+        true
+      );
+      if (!clicked && !isVisible && !wc.isDestroyed()) {
+        await wc.executeJavaScript(DISPATCH_ENTER_SCRIPT, true);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function clickNewSideChat(wc: WebContents): Promise<boolean> {

@@ -15,7 +15,7 @@ interface SplitBarProps {
   onCloseSplit: () => void;
 }
 
-export const SplitBar: React.FC<SplitBarProps> = ({
+export const SplitBar: React.FC<SplitBarProps> = React.memo(({
   accounts,
   runtime,
   split,
@@ -116,4 +116,4 @@ export const SplitBar: React.FC<SplitBarProps> = ({
       </button>
     </div>
   );
-};
+});

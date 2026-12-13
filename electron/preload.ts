@@ -6,13 +6,19 @@ import type {
   AppSettings,
   AppSnapshot,
   ContextActionEvent,
+  ContextCard,
+  ContextCardDraft,
   DownloadItem,
   HandoffRequest,
   MuseDeskAPI,
+  QuickAskPayload,
+  QuickAskSubmitRequest,
   SharedExtension,
   SharedExtensionDraft,
+  SnipRect,
   StageBounds,
   UpdateState,
+  WebDavUpdateInput,
 } from '../src/types';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -33,6 +39,8 @@ const api: MuseDeskAPI = {
     ipcRenderer.invoke('account:activate', id, pane),
   hibernateAccount: (id: string) => ipcRenderer.invoke('account:hibernate', id),
   hibernateInactive: () => ipcRenderer.invoke('account:hibernate-inactive'),
+  hibernateGroup: (groupName: string) =>
+    ipcRenderer.invoke('account:hibernate-group', groupName),
   clearAccountSession: (id: string) => ipcRenderer.invoke('account:clear-session', id),
   syncAccountProfile: (accountId: string) =>
     ipcRenderer.invoke('account:sync-profile', accountId),
@@ -41,7 +49,8 @@ const api: MuseDeskAPI = {
     ipcRenderer.invoke('split:set-enabled', enabled, secondaryId),
   setFocusedPane: (pane: 'primary' | 'secondary') =>
     ipcRenderer.invoke('split:set-focused-pane', pane),
-  setSplitRatio: (ratio: number) => ipcRenderer.invoke('split:set-ratio', ratio),
+  setSplitRatio: (ratio: number, commit = true) =>
+    ipcRenderer.invoke('split:set-ratio', ratio, commit),
 
   setStageBounds: (bounds: StageBounds) => ipcRenderer.send('stage:set-bounds', bounds),
   setOverlayVisible: (visible: boolean) =>
@@ -79,6 +88,35 @@ const api: MuseDeskAPI = {
     text: string,
     options?: { openNewSideChat?: boolean; splitFirstTwo?: boolean }
   ) => ipcRenderer.invoke('broadcast:prompt', targetAccountIds, text, options),
+
+  addContextCard: (draft: ContextCardDraft) =>
+    ipcRenderer.invoke('context-cards:add', draft),
+  updateContextCard: (id: string, patch: Partial<ContextCard>) =>
+    ipcRenderer.invoke('context-cards:update', id, patch),
+  deleteContextCard: (id: string) => ipcRenderer.invoke('context-cards:delete', id),
+  injectContextCard: (cardId: string, accountId: string, autoSend: boolean) =>
+    ipcRenderer.invoke('context-cards:inject', cardId, accountId, autoSend),
+
+  openQuickAsk: () => ipcRenderer.invoke('quick-ask:open'),
+  startRegionScreenshot: () => ipcRenderer.invoke('snip:start'),
+  getQuickAskState: () => ipcRenderer.invoke('quick-ask:get-state'),
+  submitQuickAsk: (req: QuickAskSubmitRequest) =>
+    ipcRenderer.invoke('quick-ask:submit', req),
+  clearQuickAskScreenshot: () => ipcRenderer.invoke('quick-ask:clear-screenshot'),
+  closeQuickAsk: () => ipcRenderer.send('quick-ask:close'),
+  onQuickAskUpdated: (cb: (payload: QuickAskPayload) => void) =>
+    subscribe<QuickAskPayload>('quick-ask:updated', cb),
+
+  getSnipCapture: () => ipcRenderer.invoke('snip:get-capture'),
+  submitSnipRect: (rect: SnipRect) => ipcRenderer.invoke('snip:submit', rect),
+  cancelSnip: () => ipcRenderer.send('snip:cancel'),
+
+  saveWebDavConfig: (input: WebDavUpdateInput) =>
+    ipcRenderer.invoke('webdav:save-config', input),
+  testWebDavConnection: (input?: WebDavUpdateInput) =>
+    ipcRenderer.invoke('webdav:test', input),
+  pushWebDavSync: () => ipcRenderer.invoke('webdav:push'),
+  pullWebDavSync: () => ipcRenderer.invoke('webdav:pull'),
 
   addExtension: (draft: SharedExtensionDraft) =>
     ipcRenderer.invoke('extensions:add', draft),

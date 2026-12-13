@@ -16,10 +16,15 @@ import type {
   Account,
   AccountDraft,
   AppSettings,
+  ContextCard,
+  ContextCardDraft,
   HandoffRequest,
+  QuickAskSubmitRequest,
   SharedExtension,
   SharedExtensionDraft,
+  SnipRect,
   StageBounds,
+  WebDavUpdateInput,
 } from '../src/types';
 import { buildTrayMenu, showAccountContextMenu } from './menu';
 import {
@@ -29,9 +34,18 @@ import {
   verifyPin,
 } from './privacy';
 import { testProxy } from './proxyTest';
+import { QuickCaptureManager } from './quickCapture';
 import { ConfigStore } from './store';
 import { UpdateService } from './updater';
 import { ViewManager } from './viewManager';
+import { clampWindowBoundsToDisplays } from './windowBounds';
+import {
+  extractPortableSettings,
+  mergeSyncBundle,
+  pullWebDav,
+  pushWebDav,
+  testWebDav,
+} from './webdavSync';
 
 /**
  * Contas logadas sobrevivem a qualquer atualização.
@@ -92,6 +106,7 @@ let tray: Tray | null = null;
 let store: ConfigStore;
 let viewManager: ViewManager;
 let updateService: UpdateService;
+let quickCapture: QuickCaptureManager | null = null;
 let idleLockTimer: NodeJS.Timeout | null = null;
 let isQuitting = false;
 let isLocked = false;
@@ -104,7 +119,7 @@ let preMiniState: {
   splitEnabled: boolean;
   splitSecondaryId: string | null;
 } | null = null;
-let currentGlobalShortcut = '';
+let registeredShortcuts: string[] = [];
 
 function resolveAssetPath(filename: string): string {
   const candidates = [
@@ -118,21 +133,50 @@ function resolveAssetPath(filename: string): string {
   return candidates[0];
 }
 
-function registerGlobalToggleShortcut(shortcut: string): boolean {
-  if (currentGlobalShortcut) {
+function registerAllGlobalShortcuts(
+  settings: Pick<AppSettings, 'globalShortcut' | 'quickAskShortcut' | 'screenshotShortcut'>
+): { ok: boolean; error?: string } {
+  const specs = [
+    { key: settings.globalShortcut.trim() },
+    { key: settings.quickAskShortcut.trim() },
+    { key: settings.screenshotShortcut.trim() },
+  ];
+
+  const seen = new Set<string>();
+  for (const s of specs) {
+    if (!s.key) continue;
+    const norm = s.key.toLowerCase();
+    if (seen.has(norm)) {
+      return {
+        ok: false,
+        error: `Conflito de atalho duplicado: ${s.key}`,
+      };
+    }
+    seen.add(norm);
+  }
+
+  for (const prev of registeredShortcuts) {
     try {
-      globalShortcut.unregister(currentGlobalShortcut);
+      globalShortcut.unregister(prev);
     } catch {
       // Ignore unregister errors
     }
-    currentGlobalShortcut = '';
   }
+  registeredShortcuts = [];
 
-  const trimmed = shortcut.trim();
-  if (!trimmed) return true;
+  const registerOne = (accel: string, handler: () => void): boolean => {
+    if (!accel) return true;
+    try {
+      const ok = globalShortcut.register(accel, handler);
+      if (ok) registeredShortcuts.push(accel);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
 
-  try {
-    const ok = globalShortcut.register(trimmed, () => {
+  if (
+    !registerOne(specs[0].key, () => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       if (mainWindow.isVisible() && mainWindow.isFocused()) {
         mainWindow.hide();
@@ -141,14 +185,37 @@ function registerGlobalToggleShortcut(shortcut: string): boolean {
         mainWindow.show();
         mainWindow.focus();
       }
-    });
-    if (ok) {
-      currentGlobalShortcut = trimmed;
-    }
-    return ok;
-  } catch {
-    return false;
+    })
+  ) {
+    return {
+      ok: false,
+      error: `Falha ao registrar o atalho: ${specs[0].key}`,
+    };
   }
+
+  if (
+    !registerOne(specs[1].key, () => {
+      void quickCapture?.openQuickAsk();
+    })
+  ) {
+    return {
+      ok: false,
+      error: `Falha ao registrar o atalho: ${specs[1].key}`,
+    };
+  }
+
+  if (
+    !registerOne(specs[2].key, () => {
+      void quickCapture?.startRegionScreenshot();
+    })
+  ) {
+    return {
+      ok: false,
+      error: `Falha ao registrar o atalho: ${specs[2].key}`,
+    };
+  }
+
+  return { ok: true };
 }
 
 function lockMainApp(): void {
@@ -203,7 +270,11 @@ function updateTray(): void {
 
 function createWindow(): void {
   store = new ConfigStore();
-  const savedBounds = store.getWindowBounds();
+  const savedBounds = clampWindowBoundsToDisplays(
+    store.getWindowBounds(),
+    screen.getAllDisplays().map((d) => d.workArea),
+    screen.getPrimaryDisplay().workArea
+  );
   const settings = store.getSettings();
   const isDark =
     settings.theme === 'dark' ||
@@ -249,6 +320,7 @@ function createWindow(): void {
     }),
     () => updateTray()
   );
+  quickCapture = new QuickCaptureManager(mainWindow, store, viewManager);
   if (isLocked) {
     viewManager.setOverlayVisible(true);
   }
@@ -334,7 +406,7 @@ function createWindow(): void {
   });
   updateTray();
 
-  registerGlobalToggleShortcut(settings.globalShortcut);
+  registerAllGlobalShortcuts(settings);
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173';
   const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
@@ -371,6 +443,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('account:hibernate-inactive', () =>
     viewManager.hibernateInactive()
   );
+  ipcMain.handle('account:hibernate-group', (_e, groupName: string) =>
+    viewManager.hibernateGroup(groupName)
+  );
   ipcMain.handle('account:clear-session', (_e, id: string) =>
     viewManager.clearAccountSession(id)
   );
@@ -384,8 +459,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('split:set-focused-pane', (_e, pane: 'primary' | 'secondary') =>
     viewManager.setFocusedPane(pane)
   );
-  ipcMain.handle('split:set-ratio', (_e, ratio: number) =>
-    viewManager.setSplitRatio(ratio)
+  ipcMain.handle('split:set-ratio', (_e, ratio: number, commit = true) =>
+    viewManager.setSplitRatio(ratio, commit)
   );
 
   ipcMain.on('stage:set-bounds', (_e, bounds: StageBounds) =>
@@ -498,6 +573,154 @@ function registerIpcHandlers(): void {
       options?: { openNewSideChat?: boolean; splitFirstTwo?: boolean }
     ) => viewManager.broadcastPrompt(targetAccountIds, text, options)
   );
+  ipcMain.handle('context-cards:add', (_e, draft: ContextCardDraft) =>
+    viewManager.addContextCard(draft)
+  );
+  ipcMain.handle(
+    'context-cards:update',
+    (_e, id: string, patch: Partial<ContextCard>) =>
+      viewManager.updateContextCard(id, patch)
+  );
+  ipcMain.handle('context-cards:delete', (_e, id: string) =>
+    viewManager.deleteContextCard(id)
+  );
+  ipcMain.handle(
+    'context-cards:inject',
+    (_e, cardId: string, accountId: string, autoSend: boolean) =>
+      viewManager.injectContextCard(cardId, accountId, autoSend)
+  );
+
+  ipcMain.handle('quick-ask:open', () => quickCapture?.openQuickAsk());
+  ipcMain.handle('quick-ask:get-state', () => quickCapture?.getQuickAskPayload());
+  ipcMain.handle('quick-ask:submit', (_e, req: QuickAskSubmitRequest) =>
+    quickCapture
+      ? quickCapture.submitQuickAsk(req)
+      : { ok: false, error: 'Quick Ask not ready' }
+  );
+  ipcMain.handle('quick-ask:clear-screenshot', () =>
+    quickCapture?.clearQuickAskScreenshot()
+  );
+  ipcMain.on('quick-ask:close', () => quickCapture?.closeQuickAsk());
+
+  ipcMain.handle('snip:start', () => quickCapture?.startRegionScreenshot());
+  ipcMain.handle('snip:get-capture', () => quickCapture?.getSnipCapture() ?? null);
+  ipcMain.handle('snip:submit', (_e, rect: SnipRect) =>
+    quickCapture?.submitSnipRect(rect)
+  );
+  ipcMain.on('snip:cancel', () => quickCapture?.cancelSnip());
+
+  ipcMain.handle('webdav:save-config', (_e, input: WebDavUpdateInput) => {
+    if (input.url.trim()) {
+      try {
+        const parsed = new URL(input.url.trim());
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return {
+            ok: false,
+            error: 'A URL precisa começar com http:// ou https://',
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          error: 'URL do WebDAV inválida',
+        };
+      }
+    }
+    store.updateSettings({
+      webdavUrl: input.url.trim(),
+      webdavUsername: input.username.trim(),
+    });
+    store.setWebDavSecrets({
+      password: input.password !== undefined ? input.password : undefined,
+      passphrase: input.passphrase !== undefined ? input.passphrase : undefined,
+    });
+    viewManager.emitSnapshot();
+    return { ok: true };
+  });
+
+  ipcMain.handle('webdav:test', (_e, input?: WebDavUpdateInput) => {
+    const savedSettings = store.getSettings();
+    const savedSecrets = store.getWebDavSecrets();
+    const url = (input?.url ?? savedSettings.webdavUrl).trim();
+    const username = (input?.username ?? savedSettings.webdavUsername).trim();
+    const password = input?.password ? input.password : savedSecrets.password;
+    if (!url) {
+      return {
+        ok: false,
+        error: 'Preencha a URL do WebDAV primeiro',
+      };
+    }
+    return testWebDav(url, username, password);
+  });
+
+  ipcMain.handle('webdav:push', async () => {
+    const s = store.getSettings();
+    const secrets = store.getWebDavSecrets();
+    if (!s.webdavUrl.trim()) {
+      return { ok: false, error: 'Configure a URL do WebDAV primeiro' };
+    }
+    const all = store.getAll();
+    const res = await pushWebDav(
+      s.webdavUrl,
+      s.webdavUsername,
+      secrets.password,
+      secrets.passphrase,
+      {
+        version: 1,
+        accounts: all.accounts,
+        extensions: all.extensions ?? [],
+        contextCards: all.contextCards ?? [],
+        settings: extractPortableSettings(all.settings),
+        exportedAt: Date.now(),
+      }
+    );
+    if (res.ok && res.syncedAt) {
+      store.updateSettings({ webdavLastSyncAt: res.syncedAt });
+      viewManager.emitSnapshot();
+    }
+    return res;
+  });
+
+  ipcMain.handle('webdav:pull', async () => {
+    const s = store.getSettings();
+    const secrets = store.getWebDavSecrets();
+    if (!s.webdavUrl.trim()) {
+      return { ok: false, error: 'Configure a URL do WebDAV primeiro' };
+    }
+    const res = await pullWebDav(
+      s.webdavUrl,
+      s.webdavUsername,
+      secrets.password,
+      secrets.passphrase
+    );
+    if (!res.ok || !res.bundle) {
+      return { ok: false, error: res.error };
+    }
+    const all = store.getAll();
+    const { merged, counts } = mergeSyncBundle(
+      {
+        version: 1,
+        accounts: all.accounts,
+        extensions: all.extensions ?? [],
+        contextCards: all.contextCards ?? [],
+        settings: extractPortableSettings(all.settings),
+        exportedAt: Date.now(),
+      },
+      res.bundle
+    );
+    await viewManager.applyMergedSync(
+      merged.accounts,
+      merged.extensions,
+      merged.contextCards,
+      { ...merged.settings, webdavLastSyncAt: Date.now() }
+    );
+    return {
+      ok: true,
+      accountsMerged: counts.accounts,
+      extensionsMerged: counts.extensions,
+      cardsMerged: counts.cards,
+    };
+  });
   ipcMain.handle('extensions:add', (_e, draft: SharedExtensionDraft) =>
     viewManager.addExtension(draft)
   );
@@ -595,13 +818,25 @@ function registerIpcHandlers(): void {
     const prev = store.getSettings();
     const next = store.updateSettings(patch);
 
-    if (typeof patch.globalShortcut === 'string' && patch.globalShortcut !== prev.globalShortcut) {
-      const ok = registerGlobalToggleShortcut(patch.globalShortcut);
-      if (!ok) {
-        store.updateSettings({ globalShortcut: prev.globalShortcut });
-        registerGlobalToggleShortcut(prev.globalShortcut);
+    const shortcutsChanged =
+      (typeof patch.globalShortcut === 'string' && patch.globalShortcut !== prev.globalShortcut) ||
+      (typeof patch.quickAskShortcut === 'string' && patch.quickAskShortcut !== prev.quickAskShortcut) ||
+      (typeof patch.screenshotShortcut === 'string' && patch.screenshotShortcut !== prev.screenshotShortcut);
+
+    if (shortcutsChanged) {
+      const res = registerAllGlobalShortcuts(next);
+      if (!res.ok) {
+        store.updateSettings({
+          globalShortcut: prev.globalShortcut,
+          quickAskShortcut: prev.quickAskShortcut,
+          screenshotShortcut: prev.screenshotShortcut,
+        });
+        registerAllGlobalShortcuts(prev);
         viewManager.emitSnapshot();
-        return { ok: false, error: 'Falha ao registrar o atalho global; ele pode estar em uso por outro app' };
+        return {
+          ok: false,
+          error: res.error,
+        };
       }
     }
 
@@ -680,7 +915,9 @@ if (!gotSingleInstanceLock) {
       clearInterval(idleLockTimer);
       idleLockTimer = null;
     }
+    store?.flushSync();
     updateService?.dispose();
+    quickCapture?.dispose();
     viewManager?.dispose();
   });
 

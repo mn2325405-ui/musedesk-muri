@@ -1,5 +1,6 @@
 import {
   BrowserWindow,
+  type NativeImage,
   Notification,
   WebContentsView,
   app,
@@ -18,9 +19,12 @@ import type {
   AppSnapshot,
   BroadcastResult,
   BroadcastTargetResult,
+  ContextCard,
+  ContextCardDraft,
   DownloadItem,
   HandoffContextResult,
   HandoffRequest,
+  QuickAskSubmitRequest,
   SharedExtension,
   SharedExtensionDraft,
   StageBounds,
@@ -48,6 +52,8 @@ import {
   extractRecentConversation,
   injectMessageUniversal,
   injectTheaterMessage,
+  pasteImageIntoComposer,
+  sendComposerSubmit,
   waitForComposerReady,
 } from './theater';
 import { configureSessionUserAgent, resolveUserAgentForUrl } from './userAgent';
@@ -59,6 +65,9 @@ interface TabInstance {
   url: string;
   loading: boolean;
   hadAuthenticatedPage: boolean;
+  lastBounds?: StageBounds;
+  lastVisible?: boolean;
+  lastThrottling?: boolean;
 }
 
 interface AccountTabGroup {
@@ -107,10 +116,14 @@ export class ViewManager {
   private metricsTimer: NodeJS.Timeout | null = null;
   private cooldownTimer: NodeJS.Timeout | null = null;
   private profilePollTimer: NodeJS.Timeout | null = null;
+  private profilePollTick = 0;
   private activityPollTimer: NodeJS.Timeout | null = null;
   private activityTick = 0;
   private activityTrackers = new Map<string, AccountActivityTracker>();
   private probingActivity = new Set<string>();
+  private snapshotScheduled = false;
+  private isDisposed = false;
+  private lastTraySignature = '';
   private onStateChanged?: () => void;
   private getWindowFlags: () => {
     isAlwaysOnTop: boolean;
@@ -164,7 +177,51 @@ export class ViewManager {
       }
       if (cleared) this.emitSnapshot();
     });
-    nativeTheme.on('updated', () => this.emitSnapshot());
+    nativeTheme.on('updated', () => {
+      this.syncAllViewBackgrounds();
+      this.emitSnapshot();
+    });
+  }
+
+  private getResolvedBgColor(): string {
+    const theme = this.store.getSettings().theme;
+    const isDark =
+      theme === 'system' ? nativeTheme.shouldUseDarkColors : theme === 'dark';
+    return isDark ? '#150e07' : '#fbf6ec';
+  }
+
+  private syncAllViewBackgrounds(): void {
+    const bg = this.getResolvedBgColor();
+    for (const group of this.accountTabs.values()) {
+      for (const tab of group.tabs) {
+        try {
+          tab.view.setBackgroundColor(bg);
+        } catch {
+          // Ignore view background errors during shutdown
+        }
+      }
+    }
+  }
+
+  private focusActiveWebContents(): void {
+    if (
+      this.isDisposed ||
+      this.overlayVisible ||
+      this.mainWindow.isDestroyed() ||
+      !this.mainWindow.isFocused()
+    ) {
+      return;
+    }
+    const focusedId = this.getFocusedAccountId();
+    if (!focusedId) return;
+    const activeTab = this.getActiveTab(focusedId);
+    if (activeTab && !activeTab.view.webContents.isDestroyed()) {
+      try {
+        activeTab.view.webContents.focus();
+      } catch {
+        // Ignore focus errors
+      }
+    }
   }
 
   private createDefaultRuntime(account: Account): AccountRuntimeState {
@@ -431,6 +488,11 @@ export class ViewManager {
         spellcheck: true,
       },
     });
+    try {
+      view.setBackgroundColor(this.getResolvedBgColor());
+    } catch {
+      // Ignore if unsupported
+    }
 
     const normalizedTarget = normalizeUrl(targetUrl);
     const tab: TabInstance = {
@@ -668,11 +730,21 @@ export class ViewManager {
   }
 
   private pollVisibleAccountProfiles(): void {
-    if (this.mainWindow.isDestroyed() || !this.mainWindow.isVisible()) return;
+    if (
+      this.mainWindow.isDestroyed() ||
+      !this.mainWindow.isVisible() ||
+      this.mainWindow.isMinimized()
+    ) {
+      return;
+    }
+    this.profilePollTick += 1;
     for (const id of this.getVisibleIds()) {
       const acct = this.store.getAccount(id);
       if (!acct) continue;
       if (acct.customName && acct.customAvatar) continue;
+      const alreadyHasSyncedProfile =
+        !isPlaceholderAccountName(acct.name) && Boolean(acct.avatarUrl);
+      if (alreadyHasSyncedProfile && this.profilePollTick % 4 !== 0) continue;
       const tab = this.getActiveTab(acct.id);
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) continue;
       if (!isMuseHost(tab.url)) continue;
@@ -945,6 +1017,163 @@ export class ViewManager {
     return { results };
   }
 
+  public addContextCard(draft: ContextCardDraft): ContextCard {
+    const card = this.store.addContextCard(draft);
+    this.emitSnapshot();
+    return card;
+  }
+
+  public updateContextCard(id: string, patch: Partial<ContextCard>): void {
+    this.store.updateContextCard(id, patch);
+    this.emitSnapshot();
+  }
+
+  public deleteContextCard(id: string): void {
+    this.store.deleteContextCard(id);
+    this.emitSnapshot();
+  }
+
+  public async injectContextCard(
+    cardId: string,
+    accountId: string,
+    autoSend: boolean
+  ): Promise<{ ok: boolean; error?: string }> {
+    const card = this.store.getContextCard(cardId);
+    const acct = this.store.getAccount(accountId);
+    if (!card || !acct) {
+      return { ok: false, error: 'Cartão ou conta não encontrados' };
+    }
+    this.overlayVisible = false;
+    await this.activateAccount(accountId);
+    this.syncLayout();
+
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) {
+      return { ok: false, error: 'Conta de destino não está pronta' };
+    }
+    const wc = tab.view.webContents;
+    wc.setBackgroundThrottling(false);
+    const ready = await waitForComposerReady(wc, 12_000);
+    if (!ready) {
+      return { ok: false, error: 'Caixa de mensagem não está pronta' };
+    }
+    const ok = await injectMessageUniversal(wc, card.content, autoSend, true);
+    if (ok && autoSend) {
+      const tracker = this.activityTrackers.get(accountId) ?? createActivityTracker();
+      tracker.watchBoostUntil = Date.now() + 90_000;
+      this.activityTrackers.set(accountId, tracker);
+    }
+    return {
+      ok,
+      error: ok ? undefined : 'Falha ao injetar o cartão de contexto',
+    };
+  }
+
+  public async dispatchQuickAsk(
+    req: QuickAskSubmitRequest,
+    screenshot: NativeImage | null
+  ): Promise<{ ok: boolean; error?: string }> {
+    const cleanText = req.text.trim();
+    const hasShot = Boolean(req.includeScreenshot && screenshot && !screenshot.isEmpty());
+    if (!cleanText && !hasShot) {
+      return { ok: false, error: 'Digite um texto ou anexe uma captura de tela' };
+    }
+
+    const uniqueIds = Array.from(new Set(req.accountIds)).filter((id) =>
+      Boolean(this.store.getAccount(id))
+    );
+    if (uniqueIds.length === 0) {
+      return { ok: false, error: 'Selecione pelo menos uma conta' };
+    }
+
+    if ((hasShot || req.focusMainWindow) && !this.mainWindow.isDestroyed()) {
+      if (this.mainWindow.isMinimized()) this.mainWindow.restore();
+      this.mainWindow.show();
+      await this.activateAccount(uniqueIds[0]);
+      if (uniqueIds.length >= 2) {
+        this.store.updateSplit({
+          enabled: true,
+          primaryId: uniqueIds[0],
+          secondaryId: uniqueIds[1],
+          focusedPane: 'primary',
+        });
+      }
+      this.syncLayout();
+    }
+
+    const protectedSet = new Set(uniqueIds);
+    let anyOk = false;
+
+    for (const id of uniqueIds) {
+      const acct = this.store.getAccount(id);
+      if (!acct) continue;
+      const rt = this.getOrInitRuntime(acct);
+      rt.lastActiveAt = Date.now();
+      const tab = await this.ensureAccountHasTab(acct);
+      this.enforceMaxActiveAccounts(protectedSet);
+
+      if (tab.view.webContents.isDestroyed()) continue;
+      const wc = tab.view.webContents;
+      const bounds = tab.view.getBounds();
+      if (bounds.width === 0 || bounds.height === 0) {
+        const sw = this.stageBounds.width > 40 ? this.stageBounds.width : 900;
+        const sh = this.stageBounds.height > 40 ? this.stageBounds.height : 700;
+        tab.view.setBounds({ x: this.stageBounds.x, y: this.stageBounds.y, width: sw, height: sh });
+      }
+
+      wc.setBackgroundThrottling(false);
+      const tracker = this.activityTrackers.get(id) ?? createActivityTracker();
+      tracker.watchBoostUntil = Date.now() + 90_000;
+      this.activityTrackers.set(id, tracker);
+
+      const ready = await waitForComposerReady(wc, 12_000);
+      if (!ready) continue;
+
+      const visible = this.isAccountVisible(id);
+      if (hasShot && screenshot) {
+        await pasteImageIntoComposer(wc, screenshot);
+      }
+
+      let ok = false;
+      if (cleanText) {
+        ok = await injectMessageUniversal(wc, cleanText, req.autoSend, visible);
+      } else if (hasShot) {
+        ok = req.autoSend ? await sendComposerSubmit(wc, visible) : true;
+      }
+
+      if (ok) anyOk = true;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    if (req.focusMainWindow && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.show();
+      this.mainWindow.focus();
+    }
+
+    this.syncLayout();
+    this.emitSnapshot();
+    return {
+      ok: anyOk,
+      error: anyOk
+        ? undefined
+        : 'Falha ao enviar pra(s) conta(s) de destino',
+    };
+  }
+
+  public async applyMergedSync(
+    accounts: Account[],
+    extensions: SharedExtension[],
+    contextCards: ContextCard[],
+    settingsPatch: Partial<AppSettings>
+  ): Promise<void> {
+    this.store.replaceMergedSyncData(accounts, extensions, contextCards, settingsPatch);
+    for (const acct of this.store.getAccounts()) {
+      this.getOrInitRuntime(acct);
+    }
+    this.syncLayout();
+    this.emitSnapshot();
+  }
+
   public addExtension(draft: SharedExtensionDraft): SharedExtension {
     const ext = this.store.addExtension(draft);
     this.emitSnapshot();
@@ -1165,25 +1394,50 @@ export class ViewManager {
     const { x, y, width, height } = this.stageBounds;
     const canShow = !this.overlayVisible && width > 40 && height > 40;
 
+    const setViewVisibility = (tab: TabInstance, vis: boolean) => {
+      if (tab.lastVisible !== vis) {
+        tab.view.setVisible(vis);
+        tab.lastVisible = vis;
+      }
+    };
+
+    const setViewBounds = (tab: TabInstance, b: StageBounds) => {
+      if (
+        !tab.lastBounds ||
+        tab.lastBounds.x !== b.x ||
+        tab.lastBounds.y !== b.y ||
+        tab.lastBounds.width !== b.width ||
+        tab.lastBounds.height !== b.height
+      ) {
+        tab.view.setBounds(b);
+        tab.lastBounds = b;
+      }
+    };
+
+    const setViewThrottling = (tab: TabInstance, throttle: boolean) => {
+      if (tab.lastThrottling !== throttle && !tab.view.webContents.isDestroyed()) {
+        tab.view.webContents.setBackgroundThrottling(throttle);
+        tab.lastThrottling = throttle;
+      }
+    };
+
     for (const [acctId, group] of this.accountTabs.entries()) {
       const acctVisible = canShow && visibleIds.has(acctId);
       for (const tab of group.tabs) {
         const isActiveTab = tab.id === group.activeTabId;
         if (!acctVisible || !isActiveTab) {
-          tab.view.setVisible(false);
+          setViewVisibility(tab, false);
           if (!tab.view.webContents.isDestroyed()) {
             const tracker = this.activityTrackers.get(acctId);
             const keepWarm =
               isActiveTab &&
               Boolean(tracker?.wasGenerating || (tracker && Date.now() < tracker.watchBoostUntil));
-            tab.view.webContents.setBackgroundThrottling(!keepWarm);
+            setViewThrottling(tab, !keepWarm);
           }
           continue;
         }
 
-        if (!tab.view.webContents.isDestroyed()) {
-          tab.view.webContents.setBackgroundThrottling(false);
-        }
+        setViewThrottling(tab, false);
 
         if (
           split.enabled &&
@@ -1195,31 +1449,47 @@ export class ViewManager {
           const leftWidth = Math.max(160, Math.floor((width - dividerGap) * split.ratio));
           const rightWidth = Math.max(160, width - dividerGap - leftWidth);
           if (acctId === split.primaryId) {
-            tab.view.setBounds({ x, y, width: leftWidth, height });
+            setViewBounds(tab, { x, y, width: leftWidth, height });
           } else {
-            tab.view.setBounds({ x: x + leftWidth + dividerGap, y, width: rightWidth, height });
+            setViewBounds(tab, {
+              x: x + leftWidth + dividerGap,
+              y,
+              width: rightWidth,
+              height,
+            });
           }
         } else {
-          tab.view.setBounds({ x, y, width, height });
+          setViewBounds(tab, { x, y, width, height });
         }
-        tab.view.setVisible(true);
+        setViewVisibility(tab, true);
       }
     }
   }
 
   public setStageBounds(bounds: StageBounds): void {
-    this.stageBounds = {
-      x: Math.round(bounds.x),
-      y: Math.round(bounds.y),
-      width: Math.round(bounds.width),
-      height: Math.round(bounds.height),
-    };
+    const rx = Math.round(bounds.x);
+    const ry = Math.round(bounds.y);
+    const rw = Math.round(bounds.width);
+    const rh = Math.round(bounds.height);
+    if (
+      this.stageBounds.x === rx &&
+      this.stageBounds.y === ry &&
+      this.stageBounds.width === rw &&
+      this.stageBounds.height === rh
+    ) {
+      return;
+    }
+    this.stageBounds = { x: rx, y: ry, width: rw, height: rh };
     this.syncLayout();
   }
 
   public setOverlayVisible(visible: boolean): void {
+    const wasVisible = this.overlayVisible;
     this.overlayVisible = visible;
     this.syncLayout();
+    if (wasVisible && !visible) {
+      this.focusActiveWebContents();
+    }
   }
 
   public async captureStageSnapshot(): Promise<string | null> {
@@ -1231,8 +1501,8 @@ export class ViewManager {
     try {
       const img = await activeTab.view.webContents.capturePage();
       if (img.isEmpty()) return null;
-      const resized = img.resize({ width: 960 });
-      const jpeg = resized.toJPEG(68);
+      const resized = img.resize({ width: 640, quality: 'good' });
+      const jpeg = resized.toJPEG(60);
       return `data:image/jpeg;base64,${jpeg.toString('base64')}`;
     } catch {
       return null;
@@ -1328,6 +1598,7 @@ export class ViewManager {
     await this.ensureAccountHasTab(account);
     this.enforceMaxActiveAccounts(new Set([id]));
     this.syncLayout();
+    this.focusActiveWebContents();
     this.emitSnapshot();
   }
 
@@ -1411,10 +1682,12 @@ export class ViewManager {
     this.emitSnapshot();
   }
 
-  public async setSplitRatio(ratio: number): Promise<void> {
-    this.store.updateSplit({ ratio });
+  public async setSplitRatio(ratio: number, commit = true): Promise<void> {
+    this.store.updateSplit({ ratio }, !commit);
     this.syncLayout();
-    this.emitSnapshot();
+    if (commit) {
+      this.emitSnapshot();
+    }
   }
 
   public hibernateAccount(id: string): void {
@@ -1464,7 +1737,29 @@ export class ViewManager {
   public hibernateInactive(): void {
     const visible = new Set(this.getVisibleIds());
     for (const acct of this.store.getAccounts()) {
-      if (!visible.has(acct.id) && !acct.pinned && this.accountTabs.has(acct.id)) {
+      if (
+        !visible.has(acct.id) &&
+        !acct.pinned &&
+        !this.runtime.get(acct.id)?.isGenerating &&
+        this.accountTabs.has(acct.id)
+      ) {
+        this.hibernateAccount(acct.id);
+      }
+    }
+  }
+
+  public hibernateGroup(groupName: string): void {
+    const visible = new Set(this.getVisibleIds());
+    const targetGroup = groupName.trim();
+    for (const acct of this.store.getAccounts()) {
+      const acctGroup = (acct.group ?? '').trim();
+      if (acctGroup !== targetGroup) continue;
+      if (
+        !visible.has(acct.id) &&
+        !acct.pinned &&
+        !this.runtime.get(acct.id)?.isGenerating &&
+        this.accountTabs.has(acct.id)
+      ) {
         this.hibernateAccount(acct.id);
       }
     }
@@ -1492,6 +1787,11 @@ export class ViewManager {
     const now = Date.now();
     let changed = false;
 
+    const windowHiddenOrMinimized =
+      this.mainWindow.isDestroyed() ||
+      !this.mainWindow.isVisible() ||
+      this.mainWindow.isMinimized();
+
     const tasks: Promise<void>[] = [];
     for (const acct of this.store.getAccounts()) {
       const tab = this.getActiveTab(acct.id);
@@ -1502,8 +1802,15 @@ export class ViewManager {
       const tracker = this.activityTrackers.get(acct.id) ?? createActivityTracker();
       this.activityTrackers.set(acct.id, tracker);
 
+      const visible = this.isAccountVisible(acct.id);
       const isUrgent = tracker.wasGenerating || now < tracker.watchBoostUntil;
-      if (!isUrgent && this.activityTick % 2 !== 0) continue;
+      if (!isUrgent) {
+        if (!visible || windowHiddenOrMinimized) {
+          if (this.activityTick % 5 !== 0) continue;
+        } else if (this.activityTick % 2 !== 0) {
+          continue;
+        }
+      }
 
       this.probingActivity.add(acct.id);
       tasks.push(
@@ -1579,7 +1886,13 @@ export class ViewManager {
   }
 
   private refreshMemoryMetrics(): void {
-    if (this.mainWindow.isDestroyed() || !this.mainWindow.isVisible()) return;
+    if (
+      this.mainWindow.isDestroyed() ||
+      !this.mainWindow.isVisible() ||
+      this.mainWindow.isMinimized()
+    ) {
+      return;
+    }
     if (this.accountTabs.size === 0) return;
 
     const metrics = app.getAppMetrics();
@@ -1909,6 +2222,9 @@ export class ViewManager {
     if (prevSettings.maxActiveAccounts !== nextSettings.maxActiveAccounts) {
       this.enforceMaxActiveAccounts();
     }
+    if (prevSettings.theme !== nextSettings.theme) {
+      this.syncAllViewBackgrounds();
+    }
     this.emitSnapshot();
   }
 
@@ -1932,6 +2248,8 @@ export class ViewManager {
       runtime: runtimeObj,
       settings: all.settings,
       extensions: all.extensions ?? [],
+      contextCards: all.contextCards ?? [],
+      webdavStatus: this.store.getWebDavPublicStatus(),
       activeAccountId: all.activeAccountId,
       split: all.split,
       resolvedTheme,
@@ -1944,14 +2262,34 @@ export class ViewManager {
     };
   }
 
+  private computeTraySignature(snapshot: AppSnapshot): string {
+    const acctsSig = snapshot.accounts
+      .map((a) => `${a.id}:${a.name}:${snapshot.runtime[a.id]?.status === 'sleeping' ? 'S' : 'L'}`)
+      .join('|');
+    return `${acctsSig}#${snapshot.activeAccountId ?? ''}#${snapshot.isLocked ? 1 : 0}#${snapshot.settings.pinHash ? 1 : 0}`;
+  }
+
   public emitSnapshot(): void {
-    if (!this.mainWindow.isDestroyed()) {
-      this.mainWindow.webContents.send('app:snapshot', this.getSnapshot());
+    if (this.isDisposed || this.snapshotScheduled || this.mainWindow.isDestroyed()) {
+      return;
     }
-    this.onStateChanged?.();
+    this.snapshotScheduled = true;
+    queueMicrotask(() => {
+      this.snapshotScheduled = false;
+      if (this.isDisposed || this.mainWindow.isDestroyed()) return;
+      const snapshot = this.getSnapshot();
+      this.mainWindow.webContents.send('app:snapshot', snapshot);
+      const nextSig = this.computeTraySignature(snapshot);
+      if (nextSig !== this.lastTraySignature) {
+        this.lastTraySignature = nextSig;
+        this.onStateChanged?.();
+      }
+    });
   }
 
   public dispose(): void {
+    this.isDisposed = true;
+    this.snapshotScheduled = false;
     if (this.hibernateTimer) clearInterval(this.hibernateTimer);
     if (this.metricsTimer) clearInterval(this.metricsTimer);
     if (this.cooldownTimer) clearInterval(this.cooldownTimer);

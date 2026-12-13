@@ -2,13 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
+  ChevronDown,
+  Globe,
   ImagePlus,
   Pin,
   RotateCcw,
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { ACCENT_LIST, URL_PRESETS } from '../constants';
+import { ACCENT_LIST, URL_PRESETS, type UrlPreset, type UrlPresetCategory } from '../constants';
 import { EDITORIAL_SWATCHES } from '../theme/tokens';
 import type {
   AccentColorKey,
@@ -71,6 +73,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [customName, setCustomName] = useState(false);
   const [customAvatar, setCustomAvatar] = useState(false);
   const [note, setNote] = useState('');
+  const [group, setGroup] = useState('');
   const [proxyUrl, setProxyUrl] = useState('');
   const [userAgentMode, setUserAgentMode] = useState<UserAgentMode>('auto');
   const [customUserAgent, setCustomUserAgent] = useState('');
@@ -78,11 +81,26 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [testingProxy, setTestingProxy] = useState(false);
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
+  const [urlDropdownOpen, setUrlDropdownOpen] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const urlWrapRef = useRef<HTMLDivElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!urlDropdownOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (urlWrapRef.current && !urlWrapRef.current.contains(e.target as Node)) {
+        setUrlDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [urlDropdownOpen]);
 
   useEffect(() => {
     if (!open) return;
     setProxyResult(null);
+    setUrlDropdownOpen(false);
     if (editingAccount) {
       setName(editingAccount.name);
       setUrl(editingAccount.url);
@@ -91,6 +109,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setCustomName(Boolean(editingAccount.customName));
       setCustomAvatar(Boolean(editingAccount.customAvatar));
       setNote(editingAccount.note);
+      setGroup(editingAccount.group ?? '');
       setProxyUrl(editingAccount.proxyUrl);
       setUserAgentMode(editingAccount.userAgentMode ?? 'auto');
       setCustomUserAgent(editingAccount.customUserAgent ?? '');
@@ -104,12 +123,45 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setCustomName(false);
       setCustomAvatar(false);
       setNote('');
+      setGroup('');
       setProxyUrl('');
       setUserAgentMode('auto');
       setCustomUserAgent('');
       setPinned(false);
     }
   }, [open, editingAccount, defaultUrl, nextIndex]);
+
+  const selectUrlPreset = (preset: UrlPreset) => {
+    setUrl(preset.url);
+    setUrlDropdownOpen(false);
+    if (!editingAccount && !customName) {
+      const isMuse = preset.hint === 'muse.ai';
+      if (isMuse) {
+        setName(`Muse ${Math.max(1, nextIndex)}`);
+      } else {
+        setName(preset.label);
+      }
+    }
+  };
+
+  const quickBarUrls = ['https://muse.ai'];
+  const quickBarPresets = URL_PRESETS.filter((p) => quickBarUrls.includes(p.url));
+
+  const trimmedUrl = url.trim().toLowerCase();
+  const isExactPresetUrl = URL_PRESETS.some((p) => p.url.toLowerCase() === trimmedUrl);
+  const urlQuery = isExactPresetUrl ? '' : trimmedUrl;
+  const filteredPresets = urlQuery
+    ? URL_PRESETS.filter(
+        (p) =>
+          p.label.toLowerCase().includes(urlQuery) ||
+          p.url.toLowerCase().includes(urlQuery) ||
+          p.hint.toLowerCase().includes(urlQuery)
+      )
+    : URL_PRESETS;
+
+  const groupedCategories: { id: UrlPresetCategory; title: string }[] = [
+    { id: 'agent', title: 'Muse AI' },
+  ];
 
   if (!open) return null;
 
@@ -155,6 +207,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           customAvatar,
           color,
           note: note.trim(),
+          group: group.trim() || undefined,
           proxyUrl: proxyUrl.trim(),
           userAgentMode,
           customUserAgent:
@@ -180,8 +233,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[476px] rounded-[22px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between">
+      <div className="w-full max-w-[476px] max-h-[88vh] flex flex-col rounded-[22px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+        <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
             <h2 className="font-editorial text-[19px] text-[var(--wf-ink)]">
               {editingAccount ? `Editar “${editingAccount.name}”` : 'Adicionar conta Muse separada'}
@@ -199,7 +252,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4">
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4 overflow-y-auto">
           {/* Avatar preview + Name */}
           <div className="flex items-center gap-3.5">
             <div className="relative shrink-0">
@@ -259,20 +312,20 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             </div>
           </div>
 
-          {/* URL & Presets */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-[12px] font-medium text-[var(--wf-secondary)]">
-                URL de acesso
+          {/* URL Editable Combobox & Categorized Presets */}
+          <div ref={urlWrapRef} className="relative">
+            <div className="flex items-center justify-between mb-1.5 gap-2">
+              <label className="text-[12px] font-medium text-[var(--wf-secondary)] shrink-0">
+                {'URL de acesso (escolha o atalho ou digite outra)'}
               </label>
-              <div className="flex items-center gap-1">
-                {URL_PRESETS.map((preset) => (
+              <div className="flex items-center gap-1 flex-wrap justify-end">
+                {quickBarPresets.map((preset) => (
                   <button
                     key={preset.url}
                     type="button"
-                    onClick={() => setUrl(preset.url)}
-                    className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-medium transition-colors ${
-                      url === preset.url
+                    onClick={() => selectUrlPreset(preset)}
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors ${
+                      url.trim() === preset.url
                         ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]'
                         : 'bg-[var(--wf-chip)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
                     }`}
@@ -282,13 +335,109 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 ))}
               </div>
             </div>
-            <input
-              type="text"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://muse.ai"
-              className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[12.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
-            />
+
+            <div className="relative flex items-center">
+              <input
+                ref={urlInputRef}
+                type="text"
+                value={url}
+                onFocus={() => setUrlDropdownOpen(true)}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  setUrlDropdownOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && urlDropdownOpen) {
+                    e.stopPropagation();
+                    setUrlDropdownOpen(false);
+                  }
+                }}
+                placeholder="https://muse.ai"
+                className="w-full h-9 pl-3.5 pr-9 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[12.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setUrlDropdownOpen((v) => !v);
+                  urlInputRef.current?.focus();
+                }}
+                title={'Ver atalhos de URL'}
+                className="absolute right-1.5 w-7 h-7 rounded-lg flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]/80"
+              >
+                <ChevronDown
+                  className={`w-4 h-4 transition-transform duration-150 ${
+                    urlDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+            </div>
+
+            {urlDropdownOpen && (
+              <div className="absolute left-0 right-0 mt-1.5 z-30 rounded-2xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+                <div className="max-h-60 overflow-y-auto p-1.5 space-y-2">
+                  {groupedCategories.map((cat) => {
+                    const items = filteredPresets.filter((p) => p.category === cat.id);
+                    if (items.length === 0) return null;
+                    return (
+                      <div key={cat.id} className="space-y-0.5">
+                        <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-[1px] text-[var(--wf-tertiary)]">
+                          {cat.title}
+                        </div>
+                        {items.map((preset) => {
+                          const selected = url.trim().toLowerCase() === preset.url.toLowerCase();
+                          const displayName = preset.label;
+                          return (
+                            <button
+                              key={preset.url}
+                              type="button"
+                              onClick={() => selectUrlPreset(preset)}
+                              className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors ${
+                                selected
+                                  ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-ink)]'
+                                  : 'hover:bg-[var(--wf-well)] text-[var(--wf-ink)]'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-[12.5px] font-medium truncate">
+                                  {displayName}
+                                </span>
+                                <span className="text-[11px] font-mono text-[var(--wf-tertiary)] truncate">
+                                  {preset.hint}
+                                </span>
+                              </div>
+                              {selected && (
+                                <Check className="w-3.5 h-3.5 text-[var(--wf-accent)] shrink-0" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+
+                  {filteredPresets.length === 0 && (
+                    <div className="px-3 py-2 text-[11.5px] text-[var(--wf-secondary)]">
+                      {'Nenhum atalho corresponde — a URL que você digitou será usada direto'}
+                    </div>
+                  )}
+                </div>
+
+                <div className="border-t border-[var(--wf-hairline)] p-1.5 bg-[var(--wf-well)]/45">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUrl('');
+                      setUrlDropdownOpen(false);
+                      setTimeout(() => urlInputRef.current?.focus(), 0);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-xl flex items-center gap-2 text-[12px] text-[var(--wf-accent)] font-medium hover:bg-[var(--wf-page)]"
+                  >
+                    <Globe className="w-3.5 h-3.5 shrink-0" />
+                    <span>{'Outra URL (digitar na mão…)'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Flat Editorial Swatch Palette */}
@@ -408,6 +557,43 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[12px] text-[var(--wf-ink)] outline-none select-text transition-all"
               />
             )}
+          </div>
+
+          {/* Workspace Group */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex-1 min-w-[160px]">
+              <label className="block text-[12px] font-medium text-[var(--wf-secondary)] mb-1">
+                {'Grupo da barra lateral (opcional)'}
+              </label>
+              <input
+                type="text"
+                value={group}
+                onChange={(e) => setGroup(e.target.value)}
+                placeholder={'Ex.: Trabalho / Criação / Pessoal'}
+                className="w-full h-8.5 px-3 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[12px] text-[var(--wf-ink)] outline-none select-text transition-all"
+              />
+            </div>
+            <div className="flex items-center gap-1 pt-5">
+              {[
+                { val: '', label: 'Nenhum' },
+                { val: 'Trabalho', label: 'Trabalho' },
+                { val: 'Criação', label: 'Criação' },
+                { val: 'Pessoal', label: 'Pessoal' },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setGroup(preset.val)}
+                  className={`h-7 px-2.5 rounded-full text-[11px] transition-colors ${
+                    group.trim() === preset.val
+                      ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] font-medium'
+                      : 'bg-[var(--wf-well)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Pin toggle */}

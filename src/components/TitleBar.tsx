@@ -4,7 +4,9 @@ import {
   ArrowRight,
   ArrowUpCircle,
   Blocks,
+  BookUser,
   CalendarClock,
+  Camera,
   Columns2,
   Copy,
   Download,
@@ -39,6 +41,7 @@ interface TitleBarProps {
   hasPin: boolean;
   totalTaskCount: number;
   extensionsCount: number;
+  contextCardsCount: number;
   updateDownloadedVersion?: string;
   hasDownloads: boolean;
   downloadsOpen: boolean;
@@ -50,6 +53,7 @@ interface TitleBarProps {
   onOpenCommandPalette: () => void;
   onOpenTasks: () => void;
   onOpenExtensions: () => void;
+  onOpenContextCards: () => void;
   onToggleSplit: (secondaryId?: string) => void;
   onCreateTab: () => void;
   onToggleAlwaysOnTop: () => void;
@@ -66,7 +70,7 @@ function extractHost(url: string): string {
   }
 }
 
-export const TitleBar: React.FC<TitleBarProps> = ({
+export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   accounts,
   focusedAccount,
   focusedRuntime,
@@ -78,6 +82,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   hasPin,
   totalTaskCount,
   extensionsCount,
+  contextCardsCount,
   updateDownloadedVersion,
   hasDownloads,
   downloadsOpen,
@@ -89,6 +94,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onOpenCommandPalette,
   onOpenTasks,
   onOpenExtensions,
+  onOpenContextCards,
   onToggleSplit,
   onCreateTab,
   onToggleAlwaysOnTop,
@@ -460,6 +466,31 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
           <button
             type="button"
+            onClick={onOpenContextCards}
+            title={'Cartões de contexto compartilhados'}
+            className="wf-press relative h-6 px-2 rounded-full flex items-center gap-1 text-[11px] font-medium text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]"
+          >
+            <BookUser className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">{'Cartões'}</span>
+            {contextCardsCount > 0 && (
+              <span className="px-1 rounded-full text-[9.5px] font-semibold tabular-nums bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]">
+                {contextCardsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={!focusedAccount}
+            onClick={() => void window.museDesk.startRegionScreenshot()}
+            title={'Capturar região da tela pro Muse'}
+            className="wf-press h-6 w-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-accent)] hover:bg-[var(--wf-page)] disabled:opacity-30"
+          >
+            <Camera className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleAlwaysOnTop}
             title={isAlwaysOnTop ? 'Desafixar janela do topo' : 'Fixar janela no topo'}
             className={`wf-press h-6 w-6 rounded-full flex items-center justify-center ${
@@ -538,4 +569,4 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
     </header>
   );
-};
+});

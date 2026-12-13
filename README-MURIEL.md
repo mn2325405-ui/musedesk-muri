@@ -2,7 +2,7 @@
 
 Versão limpa e traduzida do MuseDesk (gerenciador desktop de várias contas do
 Muse AI), feita pra MURIEL a partir do projeto open-source MIT do Uki1206
-(base v1.6.0). O crédito do autor original está no arquivo `LICENSE`, como a
+(base v1.6.6). O crédito do autor original está no arquivo `LICENSE`, como a
 licença MIT pede.
 
 ## O que foi mudado
@@ -114,6 +114,52 @@ licença MIT pede.
     Limite honesto: os recursos novos foram testados por typecheck/build,
     não no muse.ai real com as contas dela.
 
+- **Atualização base v1.6.6 do autor** (revisada e adaptada em 2026-12-13,
+  trazendo a v1.6.5 e a v1.6.6 juntas, mantendo pt-BR, tema
+  preto/vermelho, só `muse.ai`, os recursos dela e a pasta de dados
+  fixa sem relogar):
+  - **Pergunta rápida global (Quick Ask, Alt+Shift+Q)**: janelinha
+    flutuante de qualquer lugar do Windows pra perguntar pra uma ou
+    várias contas, só preencher ou enviar direto, com inserção de
+    cartão de contexto e captura anexada.
+  - **Captura de região da tela (Alt+Shift+S)**: selecionar com o mouse
+    e a imagem cola direto na caixa de mensagem do Muse. Os dois
+    atalhos são editáveis em Configurações (conflito de atalho
+    duplicado é avisado e nada é aplicado pela metade).
+  - **Grupos na barra lateral** (campo no modal da conta, com atalhos
+    Trabalho/Criação/Pessoal): filtro por grupo e hibernação das contas
+    em segundo plano do grupo.
+  - **Cartões de contexto** (botão na barra de título, Ctrl+K ou
+    comando): perfil/projeto/estilo reutilizáveis, com modelos prontos,
+    injetáveis em qualquer conta (preencher ou enviar).
+  - **Sincronização WebDAV criptografada, opcional e desligada por
+    padrão** (Configurações): AES-256-GCM local (scrypt) de contas,
+    grupos, Skills/MCP, cartões e preferências portáteis pra um
+    servidor WebDAV da própria MURIEL (placeholder neutro, sem serviço
+    chinês); senha do WebDAV e senha de criptografia ficam no cofre do
+    sistema (safeStorage); **não** sobe cookies de login nem PIN, mas a
+    URL de proxy das contas vai dentro do pacote criptografado.
+  - **Desempenho/fluidez da v1.6.6**: ResizeObserver sem recriação,
+    gravação de configuração com debounce e escrita atômica, divisor
+    da tela dividida via requestAnimationFrame, snapshot IPC agrupado,
+    bandeja sem reconstrução à toa, polling de memória pausado com a
+    janela oculta, modais com React.lazy e fundo desfocado mais rápido.
+  - **Polimento**: tema do Quick Ask corrigido, foco volta pra página
+    ao trocar de conta/fechar janela, Esc fecha os modais, janela
+    recolhida pra dentro da tela em vários monitores e fundo da página
+    combinando com o tema (sem flash branco).
+  - O combobox de URL do autor entrou **só com o preset
+    `https://muse.ai`** (os outros 22 sites dele, incluindo
+    museai.cc/musedam.cc, ficaram fora); URL personalizada continua
+    digitável na mão. Sem seletor de idioma: tudo em pt-BR, sem os
+    módulos i18n do autor.
+  - Revisão de segurança do diff 1.6.0→1.6.6: sem telemetria, sem
+    endpoint fixo novo (WebDAV é o servidor que ela configurar, com
+    criptografia de ponta a ponta e segredos no safeStorage; cookies e
+    PIN fora do pacote), contextIsolation mantido. Limite honesto:
+    testado por typecheck/build, não no muse.ai real com as contas
+    dela.
+
 ## Como a auto-atualização funciona
 
 Este código vive no repositório público da MURIEL,
@@ -165,7 +211,10 @@ vírus — é só o Windows dizendo que não conhece quem fez. Pra abrir:
 - O app não manda teus dados pra nenhum servidor além do próprio Muse
   (e um teste de IP opcional nas configurações de proxy, e a consulta
   de versão nova nas releases do teu próprio GitHub,
-  `mn2325405-ui/musedesk-muri`). Contas e dados nunca vão pro
+  `mn2325405-ui/musedesk-muri`). A única exceção é a sincronização
+  WebDAV, que só funciona se você mesma configurar um servidor teu —
+  e mesmo assim vai tudo criptografado no teu computador, sem cookies
+  de login nem PIN. Contas e dados nunca vão pro
   repositório — lá só fica o código do programa, que é aberto (MIT).
 - Mesmo assim: é um app de terceiro, sem auditoria. Usa com as contas que
   você aceita logar nele.
